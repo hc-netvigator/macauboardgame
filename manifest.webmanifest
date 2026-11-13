@@ -1,0 +1,13 @@
+{
+  "name": "澳門地產霸權爭霸戰",
+  "short_name": "澳門地產霸權",
+  "description": "供 2 至 4 位玩家遊玩的原創澳門地產交易桌上遊戲。",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f0df",
+  "theme_color": "#073b4c",
+  "orientation": "any",
+  "icons": [
+    { "src": "icon.svg?v=23", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
