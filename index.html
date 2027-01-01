@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#073b4c" />
   <meta name="description" content="澳門地產霸權爭霸戰——原創澳門地產交易桌上遊戲。" />
-  <link rel="manifest" href="manifest.webmanifest?v=84" />
-  <link rel="stylesheet" href="styles.css?v=84" />
+  <link rel="manifest" href="manifest.webmanifest?v=87" />
+  <link rel="stylesheet" href="styles.css?v=87" />
   <title>澳門地產霸權爭霸戰</title>
 </head>
 <body>
@@ -31,9 +31,6 @@
             <span class="badge">2–4 位玩家・真人與電腦</span>
             <h2>開拓你的<br />澳門旅程。</h2>
             <p>收集地標業權、迎接訪客，成為全城最出色的主人。</p>
-          </div>
-          <div class="skyline" aria-hidden="true">
-            <span>✦</span><span class="tower">♢</span><span>☾</span>
           </div>
         </div>
 
@@ -121,12 +118,12 @@
               </select>
             </label>
             <label>
-              <span>起始現金（HKD）</span>
-              <input id="startingCash" type="number" min="0" max="100000000" step="10000" value="20000000" inputmode="numeric" />
+              <span>起始現金（百萬 HKD）</span>
+              <div class="million-input"><input id="startingCash" type="number" min="0" max="100" step="0.1" value="20" inputmode="decimal" aria-label="起始現金，單位為百萬港元" /><b>M</b></div>
             </label>
             <label>
-              <span>經過起點獎金（HKD）</span>
-              <input id="startBonus" type="number" min="0" max="100000000" step="10000" value="1000000" inputmode="numeric" />
+              <span>經過起點獎金（百萬 HKD）</span>
+              <div class="million-input"><input id="startBonus" type="number" min="0" max="100" step="0.1" value="1" inputmode="decimal" aria-label="經過起點獎金，單位為百萬港元" /><b>M</b></div>
             </label>
             <label>
               <span>娛樂場單次投注上限（HKD）</span>
@@ -408,9 +405,9 @@
     <button id="closeAudio" class="dialog-close" aria-label="關閉聲音設定">×</button>
     <p class="eyebrow">聲音設定</p>
     <h2>澳門旅程音樂</h2>
-    <p class="audio-note">原創程式合成的輕鬆城市旋律，不使用外部版權音樂。設定只影響目前裝置。</p>
-    <label class="audio-option"><input id="bgmOption" type="checkbox" checked /><span><b>背景音樂</b><small>柔和的澳門城市漫步旋律</small></span></label>
-    <label class="audio-option"><input id="sfxOption" type="checkbox" checked /><span><b>遊戲音效</b><small>擲骰、棋子移動、交易及轉換回合</small></span></label>
+    <p class="audio-note">v87 音樂更新・全新原創城市漫步配樂（Gemini 音樂生成）及擬真桌遊音效。設定只影響目前裝置。</p>
+    <label class="audio-option"><input id="bgmOption" type="checkbox" checked /><span><b>背景音樂</b><small>Morning in the Largo・柔和的澳門城市漫步配樂</small></span></label>
+    <label class="audio-option"><input id="sfxOption" type="checkbox" checked /><span><b>遊戲音效</b><small>擲骰、棋子、卡牌、金錢、建築、拍賣及回合</small></span></label>
     <label class="audio-volume"><span>音量</span><input id="audioVolume" type="range" min="0" max="100" step="5" value="45" /><output id="audioVolumeValue">45%</output></label>
   </dialog>
 
@@ -623,7 +620,7 @@
     </div>
   </section>
 
-  <script src="multiplayer.js?v=84"></script>
-  <script src="app.js?v=84"></script>
+  <script src="multiplayer.js?v=87"></script>
+  <script src="app.js?v=87"></script>
 </body>
 </html>

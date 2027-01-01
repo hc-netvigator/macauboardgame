@@ -136,7 +136,10 @@
   let networkApplying = false;
   const AUDIO_KEY = "macau-property-audio-v1";
   const audioSettings = { bgm: true, sfx: true, volume: .45 };
-  let audioContext = null, bgmTimer = null, bgmStep = 0;
+  let audioContext = null, masterGain = null, sfxGain = null, bgmGain = null;
+  let bgmSource = null, bgmBuffer = null, bgmLoading = null, bgmWanted = false;
+  let noiseBuffer = null, lastMoneySfx = -Infinity, stepVariant = 0;
+  const BGM_FILE = "audio/macau-city-walk.mp3?v=87";
 
   function loadAudioSettings() {
     try {
@@ -151,48 +154,152 @@
   function persistAudioSettings() {
     try { localStorage.setItem(AUDIO_KEY, JSON.stringify(audioSettings)); } catch (_) {}
   }
+  // Gesture-safe Web Audio graph. Sound design is deliberately independent
+  // of the game's random generator and cannot alter a dice or card outcome.
   function ensureAudioContext() {
-    const AudioEngine = window.AudioContext || window.webkitAudioContext;
-    if (!AudioEngine) return null;
-    if (!audioContext) audioContext = new AudioEngine();
-    if (audioContext.state === "suspended") audioContext.resume().catch(() => {});
+    const Engine = window.AudioContext || window.webkitAudioContext;
+    if (!Engine) return null;
+    if (!audioContext) {
+      try {
+        audioContext = new Engine();
+        masterGain = audioContext.createGain();
+        sfxGain = audioContext.createGain();
+        bgmGain = audioContext.createGain();
+        sfxGain.connect(masterGain); bgmGain.connect(masterGain);
+        masterGain.connect(audioContext.destination);
+        masterGain.gain.value = audioSettings.volume;
+        sfxGain.gain.value = audioSettings.sfx ? .85 : 0;
+        bgmGain.gain.value = audioSettings.bgm ? .65 : 0;
+        updateAudioGain();
+      } catch (_) { audioContext = null; return null; }
+    }
+    if (audioContext.state === "suspended" || audioContext.state === "interrupted")
+      audioContext.resume().catch(() => {});
     return audioContext;
   }
-  function playTone(frequency, duration = .12, volume = .08, delay = 0, type = "sine") {
-    const context = ensureAudioContext();
-    if (!context || audioSettings.volume <= 0) return;
-    const oscillator = context.createOscillator(), gain = context.createGain();
-    const start = context.currentTime + delay, end = start + duration;
-    oscillator.type = type; oscillator.frequency.setValueAtTime(frequency, start);
+  function updateAudioGain() {
+    if (!audioContext || !masterGain) return;
+    const t = audioContext.currentTime;
+    masterGain.gain.setTargetAtTime(audioSettings.volume, t, .018);
+    sfxGain.gain.setTargetAtTime(audioSettings.sfx ? .85 : 0, t, .018);
+    // The soundtrack is a background layer, never competing with the dice.
+    bgmGain.gain.setTargetAtTime(audioSettings.bgm ? .65 : 0, t, .035);
+  }
+  function getNoise(context) {
+    if (!noiseBuffer) {
+      noiseBuffer = context.createBuffer(1, Math.ceil(context.sampleRate * .6), context.sampleRate);
+      const pcm = noiseBuffer.getChannelData(0);
+      let seed = 0x904311, smooth = 0;
+      for (let i = 0; i < pcm.length; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const white = seed / 2147483648 - 1;
+        smooth = smooth * .7 + white * .3;
+        pcm[i] = white * .72 + smooth * .28;
+      }
+    }
+    return noiseBuffer;
+  }
+  function impact(context, frequency, duration, level, delay = 0, type = "bandpass", q = .9) {
+    const start = context.currentTime + delay;
+    const source = context.createBufferSource(), filter = context.createBiquadFilter(), gain = context.createGain();
+    source.buffer = getNoise(context); filter.type = type; filter.frequency.value = frequency; filter.Q.value = q;
     gain.gain.setValueAtTime(.0001, start);
-    gain.gain.exponentialRampToValueAtTime(Math.max(.0001, volume * audioSettings.volume), start + .015);
-    gain.gain.exponentialRampToValueAtTime(.0001, end);
-    oscillator.connect(gain); gain.connect(context.destination); oscillator.start(start); oscillator.stop(end + .02);
+    gain.gain.exponentialRampToValueAtTime(level, start + .003);
+    gain.gain.exponentialRampToValueAtTime(.0001, start + duration);
+    source.connect(filter); filter.connect(gain); gain.connect(sfxGain);
+    const offset = (stepVariant % 7) * .018;
+    source.start(start, offset, duration + .006);
+  }
+  function resonance(context, frequency, duration, level, delay = 0, endFrequency = frequency) {
+    const start = context.currentTime + delay;
+    const oscillator = context.createOscillator(), gain = context.createGain();
+    oscillator.type = "sine"; oscillator.frequency.setValueAtTime(frequency, start);
+    oscillator.frequency.exponentialRampToValueAtTime(endFrequency, start + duration);
+    gain.gain.setValueAtTime(.0001, start);
+    gain.gain.exponentialRampToValueAtTime(level, start + .002);
+    gain.gain.exponentialRampToValueAtTime(.0001, start + duration);
+    oscillator.connect(gain); gain.connect(sfxGain); oscillator.start(start); oscillator.stop(start + duration + .006);
   }
   function playSfx(name) {
-    if (!audioSettings.sfx) return;
+    if (!audioSettings.sfx || audioSettings.volume <= 0) return;
+    const context = ensureAudioContext();
+    if (!context || context.state !== "running") return;
+    stepVariant++;
     if (name === "dice") {
-      playTone(180 + rand(0, 110), .045, .07, 0, "square");
-      playTone(110 + rand(0, 70), .04, .045, .035, "triangle");
-    } else if (name === "step") playTone(420 + (bgmStep % 2) * 90, .055, .045, 0, "triangle");
-    else if (name === "turn") { playTone(392, .13, .07, 0, "sine"); playTone(523.25, .2, .07, .12, "sine"); }
-    else if (name === "trade") { playTone(523.25, .14, .065, 0); playTone(659.25, .14, .065, .1); playTone(783.99, .24, .07, .2); }
-  }
-  function playBgmNote() {
-    if (!audioSettings.bgm || $("gameScreen").classList.contains("hidden")) return;
-    const melody = [261.63, 329.63, 392, 493.88, 440, 392, 329.63, 293.66, 349.23, 440, 523.25, 440, 392, 329.63, 293.66, 261.63];
-    const roots = [130.81, 110, 146.83, 98];
-    const note = melody[bgmStep % melody.length], root = roots[Math.floor(bgmStep / 4) % roots.length];
-    playTone(note, .48, .028, 0, "sine");
-    if (bgmStep % 4 === 0) playTone(root, 1.6, .022, 0, "triangle");
-    bgmStep++;
+      // Hard resin dice skittering on wood: separate sharp impacts and body.
+      impact(context, 2200 + (stepVariant % 4) * 230, .034, .17);
+      impact(context, 710, .048, .10, .008);
+      impact(context, 3300, .026, .08, .028);
+    } else if (name === "step") {
+      impact(context, 1200 + (stepVariant % 2) * 230, .048, .13);
+      resonance(context, 285, .048, .032, 0, 230);
+    } else if (name === "turn") {
+      impact(context, 1850, .085, .11);
+      resonance(context, 880, .17, .045, .012, 795);
+    } else if (name === "card") {
+      impact(context, 2100, .12, .09, 0, "highpass");
+      impact(context, 800, .07, .08, .105);
+    } else if (name === "income" || name === "trade") {
+      if (context.currentTime - lastMoneySfx < .12) return;
+      lastMoneySfx = context.currentTime;
+      for (const delay of [0, .046, .103]) {
+        impact(context, 3900, .042, .07, delay, "highpass");
+        resonance(context, 2190, .125, .048, delay);
+        resonance(context, 3820, .078, .014, delay);
+      }
+    } else if (name === "expense") {
+      if (context.currentTime - lastMoneySfx < .12) return;
+      lastMoneySfx = context.currentTime;
+      impact(context, 920, .12, .14);
+      impact(context, 2100, .075, .07, .067, "highpass");
+      resonance(context, 190, .12, .03, .04, 120);
+    } else if (name === "build") {
+      impact(context, 680, .09, .17);
+      resonance(context, 195, .15, .05, .015, 125);
+      impact(context, 1500, .055, .10, .09);
+    } else if (name === "auction") {
+      impact(context, 1350, .08, .14);
+      resonance(context, 500, .105, .045, .01, 360);
+    } else if (name === "roulette") {
+      impact(context, 3100, .032, .055);
+    } else if (name === "win") {
+      impact(context, 3600, .24, .06, 0, "highpass");
+      impact(context, 2200, .064, .12, .08);
+      resonance(context, 1930, .24, .035, .08);
+    }
   }
   function startBgm() {
-    if (!audioSettings.bgm || $("gameScreen").classList.contains("hidden") || bgmTimer) return;
-    ensureAudioContext(); playBgmNote(); bgmTimer = setInterval(playBgmNote, 620);
+    if (!audioSettings.bgm || $("gameScreen").classList.contains("hidden") || document.hidden)
+      return;
+    bgmWanted = true;
+    const context = ensureAudioContext();
+    if (!context || bgmSource || bgmLoading) return;
+    if (!bgmBuffer) {
+      bgmLoading = fetch(BGM_FILE)
+        .then(response => { if (!response.ok) throw Error("Soundtrack unavailable"); return response.arrayBuffer(); })
+        .then(data => context.decodeAudioData(data))
+        .then(buffer => { bgmBuffer = buffer; })
+        .catch(() => {})
+        .finally(() => { bgmLoading = null; if (bgmBuffer && bgmWanted) startBgm(); });
+      return;
+    }
+    if (!bgmWanted || context.state !== "running") {
+      // A page restored from a saved game may not yet have a user gesture.
+      // Retrying on the resume promise and the next pointer/key gesture is safe.
+      if (context.state === "suspended" || context.state === "interrupted")
+        context.resume().then(() => { if (bgmWanted && context.state === "running") startBgm(); }).catch(() => {});
+      return;
+    }
+    bgmSource = context.createBufferSource();
+    bgmSource.buffer = bgmBuffer; bgmSource.loop = true;
+    bgmSource.connect(bgmGain); bgmSource.start();
   }
-  function stopBgm() { if (bgmTimer) clearInterval(bgmTimer); bgmTimer = null; }
+  function stopBgm() {
+    bgmWanted = false;
+    if (bgmSource) { try { bgmSource.stop(); bgmSource.disconnect(); } catch (_) {} bgmSource = null; }
+  }
   function syncAudioControls() {
+    updateAudioGain();
     $("bgmOption").checked = audioSettings.bgm;
     $("sfxOption").checked = audioSettings.sfx;
     $("audioVolume").value = String(Math.round(audioSettings.volume * 100));
@@ -421,8 +528,8 @@
     state.roundLimit = Number($("roundLimit").value);
     state.diceCount = Number($("diceCount").value) === 1 ? 1 : 2;
     $("die2").classList.toggle("hidden", state.diceCount === 1);
-    state.startingCash = clampMoneyInput($("startingCash"), DEFAULT_STARTING_CASH);
-    state.startBonus = clampMoneyInput($("startBonus"), DEFAULT_START_BONUS);
+    state.startingCash = clampMillionInput($("startingCash"), DEFAULT_STARTING_CASH);
+    state.startBonus = clampMillionInput($("startBonus"), DEFAULT_START_BONUS);
     state.casinoMaxBet = clampMoneyInput($("casinoMaxBet"), DEFAULT_CASINO_MAX_BET);
     state.options = {
       auction: $("auctionOption").checked,
@@ -669,6 +776,7 @@
   async function resolveCard(player, tile) {
     const deck = tile.type === "event" ? EVENTS : FORTUNES;
     const card = deck[rand(0, deck.length - 1)];
+    playSfx("card");
     player.stats.cardDraws++;
     const ownedTiles = player.properties.map(index => TILES[index]).filter(Boolean);
     const activePropertyCount = ownedTiles.filter(property => !property.mortgaged).length;
@@ -998,7 +1106,7 @@
     const auction = state.auction; if (!auction) return;
     const bidder = state.players[auction.currentId], nextBid = auction.highBid ? auction.highBid + auction.increment : auction.minimum;
     if (bidder.coins < nextBid) return;
-    auction.highBid = nextBid; auction.highBidder = bidder.id;
+    auction.highBid = nextBid; auction.highBidder = bidder.id; playSfx("auction");
     addLog(`${bidder.name}為${TILES[auction.tileIndex].name}叫價 ${money(nextBid)}。`); nextAuctionTurn();
   }
 
@@ -1078,6 +1186,7 @@
     $("houseDialog").close(); state.pendingTile = null;
     addLog(`${player.name}以 ${money(cost)} 在${tile.name}興建第 ${tile.houses}／4 間屋。`);
     setMessage(`${tile.name}現有 ${tile.houses} 間屋，訪客費為 ${money(visitorFee(tile, player))}。`);
+    playSfx("build");
     showMoneyFlow(player.name, "建築基金", cost, "expense"); renderAll(); finishAction();
   }
 
@@ -1207,7 +1316,7 @@
     input.disabled = true; state.phase = "casino-rolling";
     $("casinoSkipBtn").disabled = true;
     document.querySelectorAll(".deck-card").forEach(card => { card.disabled = true; card.classList.toggle("selected", Number(card.dataset.cardIndex) === index); });
-    const playerCard = state.casinoDeck[index];
+    const playerCard = state.casinoDeck[index]; playSfx("card");
     $("casinoHint").textContent = `你選了第 ${index + 1} 張牌，正在揭牌……`;
     await wait(550);
     const remaining = state.casinoDeck.filter((_, deckIndex) => deckIndex !== index), bankerCard = remaining.splice(rand(0, remaining.length - 1), 1)[0];
@@ -1239,7 +1348,7 @@
       $("casinoGameVisual").innerHTML = `<div class="card-table">${handHtml("閒家", shownPlayer, shownPlayer.length ? `${baccaratTotal(shownPlayer)} 點` : "等待派牌")}${handHtml("莊家", shownBanker, shownBanker.length ? `${baccaratTotal(shownBanker)} 點` : "等待派牌")}</div>`;
       $("casinoHint").textContent = message;
     };
-    const deal = async (hand, card, message) => { hand.push(card); render(message); await wait(560); };
+    const deal = async (hand, card, message) => { playSfx("card"); hand.push(card); render(message); await wait(560); };
     render("開始派牌……"); await wait(360);
     await deal(shownPlayer, outcome.playerCards[0], "閒家第一張牌");
     await deal(shownBanker, outcome.bankerCards[0], "莊家第一張牌");
@@ -1290,13 +1399,14 @@
     let outcome;
     if (game === "sicbo") {
       const diceElements = [$("casinoDie1"), $("casinoDie2"), $("casinoDie3")]; diceElements.forEach(die => die.classList.add("rolling"));
-      for (let frame = 0; frame < 10; frame++) { diceElements.forEach(die => renderDie(die, rand(1, 6))); await wait(70 + frame * 6); }
+      for (let frame = 0; frame < 10; frame++) { playSfx("dice"); diceElements.forEach(die => renderDie(die, rand(1, 6))); await wait(70 + frame * 6); }
     } else if (game === "roulette") {
       $("rouletteWheel").classList.add("spinning");
       $("rouletteBallTrack").classList.add("spinning");
       $("casinoHint").textContent = "輪盤與輪盤珠正在高速轉動……";
       const spinDuration = 5000 + rand(0, 1000), frames = 38, frameDelay = Math.round(spinDuration / frames);
       for (let frame = 0; frame < frames; frame++) {
+        playSfx("roulette");
         $("rouletteWheel").textContent = rand(0, 36);
         if (frame === 27) $("casinoHint").textContent = "輪盤珠正在減速，準備停定……";
         await wait(frameDelay);
@@ -1338,6 +1448,7 @@
     const diceElements = [$("prisonDie1"), $("prisonDie2")];
     diceElements.forEach(die => die.classList.add("rolling")); showCenterDice(true);
     for (let frame = 0; frame < 10; frame++) {
+      playSfx("dice");
       const preview = [rand(1, 6), rand(1, 6)];
       diceElements.forEach((die, index) => renderDie(die, preview[index]));
       renderDie($("centerDie1"), preview[0]); renderDie($("centerDie2"), preview[1]);
@@ -1651,6 +1762,7 @@
     const scores = state.players.filter(p => !p.bankrupt).map(p => ({ ...p, score: totalAssetValue(p) })).sort((a,b) => b.score - a.score);
     $("winnerTitle").textContent = `${scores[0].characterIcon} ${scores[0].name}成為澳門最佳主人！`;
     $("winnerDetails").textContent = `${state.endCondition === "rounds" ? `${state.roundLimit} 回合賽事完成。` : "最後未破產的玩家勝出。"}最終總資產：${money(scores[0].score)}（現金 ${money(scores[0].coins)}、${scores[0].properties.length} 份地標業權）。`;
+    playSfx("win");
     $("winnerDialog").showModal();
   }
 
@@ -1702,6 +1814,7 @@
   }
   function showMoneyFlow(from, to, amount, tone = "expense") {
     const boardWrap = document.querySelector(".board-wrap"); if (!boardWrap || !Number.isFinite(amount) || amount <= 0) return;
+    playSfx(tone === "income" ? "income" : "expense");
     const old = boardWrap.querySelector(".money-flow"); if (old) old.remove();
     const flow = document.createElement("div");
     flow.className = `money-flow ${tone}`;
@@ -1737,6 +1850,13 @@
     const value = Number(input.value), max = Number(input.max) || 100000000, step = Number(input.step) || 100;
     const safe = Number.isFinite(value) ? Math.min(max, Math.max(0, Math.round(value / step) * step)) : fallback;
     input.value = safe; return safe;
+  }
+  function clampMillionInput(input, fallback) {
+    const value = Number(input.value), max = Number(input.max) || 100, step = Number(input.step) || .1;
+    const fallbackMillions = fallback / 1000000;
+    const safeMillions = Number.isFinite(value) ? Math.min(max, Math.max(0, Math.round(value / step) * step)) : fallbackMillions;
+    input.value = Number(safeMillions.toFixed(5));
+    return Math.round(safeMillions * 1000000);
   }
   function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
   function rand(min, max) {
@@ -1915,8 +2035,8 @@
   $("closeRules").addEventListener("click", () => $("rulesDialog").close());
   $("handoffBtn").addEventListener("click", () => { $("handoffDialog").close(); beginTurn(); });
   $("playAgainBtn").addEventListener("click", resetGame);
-  $("startingCash").value = DEFAULT_STARTING_CASH;
-  $("startBonus").value = DEFAULT_START_BONUS;
+  $("startingCash").value = DEFAULT_STARTING_CASH / 1000000;
+  $("startBonus").value = DEFAULT_START_BONUS / 1000000;
   $("casinoMaxBet").value = DEFAULT_CASINO_MAX_BET;
   loadAudioSettings(); syncAudioControls();
   renderSetup();
@@ -1945,11 +2065,13 @@
   document.addEventListener("multiplayer:roll-result", event => {
     if (state.mode === "online" && state.phase === "ready" && !canControl()) rollDice(event.detail);
   });
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveGame(); });
-  window.addEventListener("pagehide", saveGame);
-  document.addEventListener("pointerdown", () => { if (!$("gameScreen").classList.contains("hidden")) { ensureAudioContext(); startBgm(); } }, { passive: true });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { saveGame(); stopBgm(); } else startBgm(); });
+  window.addEventListener("pagehide", () => { saveGame(); stopBgm(); });
+  function unlockGameAudio() { if (!$("gameScreen").classList.contains("hidden")) { ensureAudioContext(); startBgm(); } }
+  document.addEventListener("pointerdown", unlockGameAudio, { passive: true });
+  document.addEventListener("keydown", unlockGameAudio);
   window.addEventListener("resize", () => {
     try { if (localStorage.getItem(ZOOM_KEY) === "fit" && !$("gameScreen").classList.contains("hidden")) fitGameToScreen(false); } catch (_) {}
   });
-  if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js?v=84").catch(() => {});
+  if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js?v=87").catch(() => {});
 })();
